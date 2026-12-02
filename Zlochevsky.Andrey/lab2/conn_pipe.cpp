@@ -33,7 +33,9 @@ public:
             size = ::read(input_, &value, sizeof(value));
         } while (size < 0 && errno == EINTR);
         if (size < 0) fail("read pipe");
-        if (size != sizeof(value)) throw std::runtime_error("pipe closed or incomplete message");
+        if (size != static_cast<ssize_t>(sizeof(value))) {
+            throw std::runtime_error("pipe closed or incomplete message");
+        }
     }
 
     void write(int value) override {
@@ -42,7 +44,9 @@ public:
             size = ::write(output_, &value, sizeof(value));
         } while (size < 0 && errno == EINTR);
         if (size < 0) fail("write pipe");
-        if (size != sizeof(value)) throw std::runtime_error("incomplete pipe write");
+        if (size != static_cast<ssize_t>(sizeof(value))) {
+            throw std::runtime_error("incomplete pipe write");
+        }
     }
 
 private:
