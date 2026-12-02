@@ -2,7 +2,7 @@
 
 #include <memory>
 #include <semaphore.h>
-#include <string>
+#include <sys/types.h>
 
 class Connection {
 public:
@@ -38,6 +38,6 @@ private:
 
     void send(int value, bool host);
     int receive(bool host);
-    void play(bool deterministic);
+    void play(bool deterministic, pid_t parent);
     void cleanup() noexcept;
 };

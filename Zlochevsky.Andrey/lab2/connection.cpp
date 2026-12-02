@@ -63,6 +63,7 @@ Session::Session(bool deterministic)
     }
 
     try {
+        const pid_t parent = getpid();
         child_ = fork();
         if (child_ < 0) fail("fork");
         if (child_ == 0) {
@@ -70,7 +71,7 @@ Session::Session(bool deterministic)
             try {
                 await(control_->semaphores[Control::transportReady]);
                 connection_->open(false);
-                play(deterministic);
+                play(deterministic, parent);
             } catch (const std::exception& error) {
                 std::fprintf(stderr, "client: %s\n", error.what());
                 status = 1;
@@ -147,13 +148,25 @@ void Session::finish() {
     }
 }
 
-void Session::play(bool deterministic) {
+void Session::play(bool deterministic, pid_t parent) {
     send(hello, false);
     std::mt19937 random(static_cast<unsigned>(getpid()));
     if (!deterministic) random.seed(std::random_device{}());
     bool alive = true;
+    bool waitingForStart = true;
     for (;;) {
-        const int request = receive(false);
+        int request;
+        try {
+            request = receive(false);
+        } catch (const std::system_error& error) {
+            // The first move is user-initiated. Continue waiting while the host is alive.
+            if (!waitingForStart || error.code() != std::errc::timed_out ||
+                getppid() != parent) {
+                throw;
+            }
+            continue;
+        }
+        waitingForStart = false;
         if (request == endGame) {
             send(endGame, false);
             return;
