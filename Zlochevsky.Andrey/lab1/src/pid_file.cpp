@@ -61,6 +61,22 @@ pid_t readPid(int fd) {
     return pid;
 }
 
+bool matchesDaemonExecutable(const fs::path& image) {
+    const fs::path current = "/proc/self/exe";
+    std::error_code error;
+    if (fs::equivalent(image, current, error)) return true;
+
+    // Rebuilding histd replaces the file while the old process keeps its inode.
+    // Linux marks the old /proc/<pid>/exe target with " (deleted)".
+    struct stat status {};
+    if (stat(image.c_str(), &status) != 0 || status.st_nlink != 0) return false;
+
+    const auto previousPath = fs::read_symlink(image, error);
+    if (error) return false;
+    const auto currentPath = fs::read_symlink(current, error);
+    return !error && previousPath.native() == currentPath.native() + " (deleted)";
+}
+
 void acquireDaemonLock(int fd) {
     const bool acquired = retryFlock(fd, LOCK_EX | LOCK_NB) == 0;
     if (!acquired && errno != EWOULDBLOCK) fail("flock pid file");
@@ -71,9 +87,8 @@ void acquireDaemonLock(int fd) {
         const int handle = static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
         if (handle >= 0) {
             Fd process(handle);
-            std::error_code error;
             const auto image = fs::path("/proc") / std::to_string(pid) / "exe";
-            if (!fs::equivalent(image, "/proc/self/exe", error)) {
+            if (!matchesDaemonExecutable(image)) {
                 if (retryFlock(fd, LOCK_EX | LOCK_NB) == 0) return;
                 throw std::runtime_error("PID file points to another process");
             }
