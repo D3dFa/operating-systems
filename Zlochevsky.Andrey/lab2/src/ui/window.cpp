@@ -1,4 +1,6 @@
-#include "connection.hpp"
+#include "window.hpp"
+#include "style.hpp"
+#include "ipc/session.hpp"
 #include "game.hpp"
 
 #include <QAbstractItemView>
@@ -20,51 +22,14 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <csignal>
 #include <exception>
 #include <future>
 #include <iostream>
 #include <random>
 #include <stdexcept>
-#include <string_view>
 
 namespace {
 constexpr int choiceTimeMs = 3000;
-
-constexpr auto stylesheet = R"(
-    QWidget { color: #e8eee8; }
-    QWidget#game { background: #17211e; }
-    QLabel#title { font-size: 30px; font-weight: bold; color: #f3f6f1; }
-    QLabel#heading { font-size: 18px; font-weight: bold; }
-    QLabel#caption { color: #b6c8bf; }
-    QLabel#metric { font-size: 24px; font-weight: bold; color: #f3f6f1; }
-    QFrame#panel { background: #22312c; border: 1px solid #41564c; border-radius: 9px; }
-    QPushButton, QSpinBox {
-        background: #293c33; border: 1px solid #587367; border-radius: 5px;
-        min-height: 34px; padding: 1px 12px;
-    }
-    QPushButton:hover { background: #365044; }
-    QPushButton:pressed { background: #172b22; }
-    QPushButton:focus, QSpinBox:focus { border: 1px solid #c9e78f; }
-    QPushButton#primary {
-        background: #c9e78f; border-color: #c9e78f; color: #182312; font-weight: bold;
-    }
-    QPushButton#primary:hover { background: #def4b0; }
-    QPushButton#primary:pressed { background: #aed870; }
-    QPushButton#primary:disabled, QPushButton:disabled, QSpinBox:disabled {
-        background: #263630; border-color: #41564c; color: #a4b5ac;
-    }
-    QProgressBar { background: #17211e; border: 0; border-radius: 3px; }
-    QProgressBar::chunk { background: #c9e78f; border-radius: 3px; }
-    QTableWidget {
-        background: #22312c; alternate-background-color: #273832;
-        border: 1px solid #41564c; border-radius: 7px;
-    }
-    QHeaderView::section {
-        background: #293c33; color: #d7e5dc; padding: 6px 10px;
-        border: 0; border-bottom: 1px solid #41564c; font-weight: bold;
-    }
-)";
 
 QLabel* label(const QString& text, const char* role = nullptr) {
     auto* widget = new QLabel(text);
@@ -126,7 +91,7 @@ public:
 
 private:
     enum class Stage { Connecting, Ready, Choosing, Rolling, Finishing, Done };
-    static constexpr std::array<int, 5> testNumbers_ {1, 100, 25, 100, 100};
+    static constexpr std::array<int, 5> testNumbers_ {71, 72, 45, 72, 46};
     static constexpr std::array<int, 5> testKid_ {1, 1, 25, 1, 25};
     static constexpr std::array<bool, 5> testAlive_ {true, false, true, false, false};
 
@@ -156,8 +121,7 @@ private:
     std::mt19937 random_{std::random_device{}()};
     int round_ = 0;
     int wolf_ = 0;
-    int deadRounds_ = 0;
-    bool alive_ = true;
+    Game game_;
     bool automatic_ = false;
 
     QLayout* makeHeader() {
@@ -356,7 +320,9 @@ private:
             wolf_ = wolf;
             automatic_ = automatic;
             status_->setText(QStringLiteral("Волк бросил %1. Ждём число козлёнка…").arg(wolf_));
-            pending_ = std::async(std::launch::async, [this] { return session_.roll(); });
+            pending_ = std::async(std::launch::async, [&session = session_] {
+                return session.roll();
+            });
         } catch (const std::exception& error) {
             failGame(error);
         }
@@ -367,10 +333,10 @@ private:
         const auto event = outcome(result);
         wolfScore_->setText(QString::number(wolf_));
         kidScore_->setText(QString::number(kid));
-        kidState_->setText(alive_ ? QStringLiteral("Жив") : QStringLiteral("Мёртв"));
-        kidState_->setStyleSheet(alive_ ? QStringLiteral("color: #c9e78f") :
+        kidState_->setText(game_.alive() ? QStringLiteral("Жив") : QStringLiteral("Мёртв"));
+        kidState_->setStyleSheet(game_.alive() ? QStringLiteral("color: #c9e78f") :
             QStringLiteral("color: #ffc2a3"));
-        streak_->setText(QStringLiteral("%1 / 2").arg(deadRounds_));
+        streak_->setText(QStringLiteral("%1 / 2").arg(game_.deadRounds()));
         result_->setText(QStringLiteral("Ход %1. %2").arg(round_ + 1).arg(event));
 
         const auto rule = wasAlive ? QStringLiteral("для укрытия нужно не больше 70") :
@@ -398,32 +364,27 @@ private:
     }
 
     void applyRound(int kid) {
-        const bool wasAlive = alive_;
-        if (kid < 1 || kid > (wasAlive ? 100 : 50)) {
-            throw std::runtime_error("client roll out of range");
-        }
-        const auto result = resolveRound(wolf_, kid, wasAlive);
+        const bool wasAlive = game_.alive();
+        const auto result = game_.play(wolf_, kid);
         session_.setAlive(result.alive);
-        alive_ = result.alive;
-        deadRounds_ = alive_ ? 0 : deadRounds_ + 1;
         showRound(kid, result, wasAlive);
 
         if (selfTest_) {
             const auto index = static_cast<std::size_t>(round_);
-            if (kid != testKid_.at(index) || alive_ != testAlive_.at(index) ||
+            if (kid != testKid_.at(index) || game_.alive() != testAlive_.at(index) ||
                 automatic_ != (round_ == 0) || history_->rowCount() != round_ + 1 ||
                 timeBar_->value() != 0 ||
-                (deadRounds_ >= 2) != (index + 1 == testNumbers_.size())) {
+                game_.finished() != (index + 1 == testNumbers_.size())) {
                 throw std::runtime_error("unexpected game progression");
             }
         }
 
         ++round_;
-        if (deadRounds_ == 2) {
+        if (game_.finished()) {
             stage_ = Stage::Finishing;
             status_->setText(QStringLiteral("Два мёртвых хода подряд. Завершаем игру…"));
-            pending_ = std::async(std::launch::async, [this] {
-                session_.finish();
+            pending_ = std::async(std::launch::async, [&session = session_] {
+                session.finish();
                 return 0;
             });
         } else {
@@ -461,6 +422,7 @@ private:
     }
 
     void failGame(const std::exception& error) {
+        session_.disconnect();
         stage_ = Stage::Done;
         stopCountdown();
         pollTimer_.stop();
@@ -475,24 +437,8 @@ private:
 };
 }
 
-int main(int argc, char** argv) {
-    const bool selfTest = argc == 2 && std::string_view(argv[1]) == "--self-test";
-    if (argc != 1 && !selfTest) {
-        std::cerr << "usage: host_TYPE [--self-test]\n";
-        return 2;
-    }
-
-    // Create the child before Qt creates threads or opens a display connection.
-    std::signal(SIGPIPE, SIG_IGN);
-    try {
-        Session session(selfTest);
-        QApplication application(argc, argv);
-        QApplication::setStyle(QStringLiteral("Fusion"));
-        GameWindow window(session, selfTest);
-        window.show();
-        return application.exec();
-    } catch (const std::exception& error) {
-        std::cerr << "host: " << error.what() << '\n';
-        return 1;
-    }
+int runGame(QApplication& application, Session& session, bool selfTest) {
+    GameWindow window(session, selfTest);
+    window.show();
+    return application.exec();
 }

@@ -1,24 +1,28 @@
+#include "session.hpp"
 #include "connection.hpp"
 #include "posix.hpp"
 
 #include <array>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <ctime>
 #include <new>
 #include <random>
+#include <semaphore.h>
 #include <sys/wait.h>
+#include <thread>
 
 namespace {
 constexpr int hello = 7;
 constexpr int nextRoll = 1;
 constexpr int endGame = -1;
-}
+constexpr int timeoutSeconds = 5;
 
 void await(sem_t& semaphore) {
     timespec deadline {};
     if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) fail("clock_gettime");
-    deadline.tv_sec += 5;
+    deadline.tv_sec += timeoutSeconds;
     while (sem_timedwait(&semaphore, &deadline) != 0) {
         if (errno != EINTR) fail("sem_timedwait");
     }
@@ -26,6 +30,7 @@ void await(sem_t& semaphore) {
 
 void post(sem_t& semaphore) {
     if (sem_post(&semaphore) != 0) fail("sem_post");
+}
 }
 
 struct Session::Control {
@@ -92,13 +97,17 @@ Session::~Session() {
     cleanup();
 }
 
+void Session::disconnect() noexcept {
+    if (child_ <= 0) return;
+    // The normal path uses finish(). A stopped child cannot handle SIGTERM.
+    // As a direct, unreaped child its PID is still reserved.
+    kill(child_, SIGKILL);
+    while (waitpid(child_, nullptr, 0) == -1 && errno == EINTR) {}
+    child_ = -1;
+}
+
 void Session::cleanup() noexcept {
-    if (child_ > 0) {
-        // This is a direct child and remains reserved until waitpid reaps it.
-        kill(child_, SIGTERM);
-        while (waitpid(child_, nullptr, 0) == -1 && errno == EINTR) {}
-        child_ = -1;
-    }
+    disconnect();
     control_->~Control();
     munmap(control_, sizeof(Control));
 }
@@ -136,12 +145,16 @@ void Session::finish() {
     send(endGame, true);
     if (receive(true) != endGame) throw std::runtime_error("invalid shutdown acknowledgement");
 
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + seconds(timeoutSeconds);
     int status = 0;
-    pid_t result;
-    do {
-        result = waitpid(child_, &status, 0);
-    } while (result < 0 && errno == EINTR);
-    if (result < 0) fail("waitpid");
+    for (;;) {
+        const auto result = waitpid(child_, &status, WNOHANG);
+        if (result > 0) break;
+        if (result < 0 && errno != EINTR) fail("waitpid");
+        if (steady_clock::now() >= deadline) throw std::runtime_error("client exit timed out");
+        std::this_thread::sleep_for(milliseconds(10));
+    }
     child_ = -1;
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         throw std::runtime_error("client did not exit cleanly");

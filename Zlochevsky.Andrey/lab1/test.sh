@@ -25,13 +25,27 @@ interval=1
 EOF
 
 cd "$area"
-"$exe" histd.conf "$pid_file"
+ln -s ../other 'input dir/link'
+touch $'input dir/line\nbreak'
+if "$exe" histd.conf histd.conf 2>/dev/null; then exit 1; fi
+if "$exe" histd.conf log/hist.log 2>/dev/null; then exit 1; fi
+printf 'keep this file\n' > unrelated.txt
+if "$exe" histd.conf unrelated.txt 2>/dev/null; then exit 1; fi
+grep -Fxq 'keep this file' unrelated.txt
+"$exe" histd.conf "$pid_file" 9<histd.conf
 first=$(cat "$pid_file")
 wait_for grep -qsx 'nested/example.txt' log/hist.log
 grep -qx 'nested/' log/hist.log
 grep -qx '\.hidden' log/hist.log
 grep -Eq '^\[[0-9]{4}-[0-9]{2}-[0-9]{2} ' log/hist.log
 [[ "$(readlink "/proc/$first/cwd")" == / ]]
+[[ ! -e "/proc/$first/fd/9" ]]
+for fd in 0 1 2; do
+    [[ "$(readlink "/proc/$first/fd/$fd")" == /dev/null ]]
+done
+grep -Fxq 'link' log/hist.log
+if grep -Fq 'link/unique.txt' log/hist.log; then exit 1; fi
+grep -Fxq 'line\nbreak' log/hist.log
 touch 'input dir/new.txt'
 wait_for grep -qsx 'new.txt' log/hist.log
 
@@ -39,6 +53,15 @@ printf 'source=missing\n' > histd.conf
 kill -HUP "$first"
 touch 'input dir/reload-failed.txt'
 wait_for grep -qsx 'reload-failed.txt' log/hist.log
+
+# An unusable log must not replace the last valid configuration.
+ln -s "$area/unrelated.txt" log2/hist.log
+printf 'source=other\ndestination=log2\ninterval=1\n' > histd.conf
+kill -HUP "$first"
+touch 'input dir/log-unusable.txt'
+wait_for grep -qsx 'log-unusable.txt' log/hist.log
+[[ "$(cat unrelated.txt)" == 'keep this file' ]]
+unlink log2/hist.log
 
 printf 'source=other\ndestination=log2\ninterval=30\n' > histd.conf
 kill -HUP "$first"
@@ -60,6 +83,9 @@ printf '%s\n' "$unrelated" > "$pid_file"
 kill -0 "$unrelated"
 kill "$unrelated"
 wait "$unrelated" || true
+kill -TERM "$(cat "$pid_file")"
+wait_for test ! -s "$pid_file"
+"$exe" histd.conf "$pid_file" 0<&- 1>&- 2>&-
 kill -TERM "$(cat "$pid_file")"
 wait_for test ! -s "$pid_file"
 printf 'lab1 OK\n'

@@ -1,22 +1,9 @@
 #pragma once
 
 #include <memory>
-#include <semaphore.h>
 #include <sys/types.h>
 
-class Connection {
-public:
-    virtual ~Connection() = default;
-    virtual void open(bool host) = 0;
-    virtual void read(int& value) = 0;
-    virtual void write(int value) = 0;
-};
-
-// Each conn_*.cpp provides this factory for its own host binary.
-std::unique_ptr<Connection> makeConnection();
-
-void await(sem_t& semaphore);
-void post(sem_t& semaphore);
+class Connection;
 
 class Session {
 public:
@@ -29,12 +16,13 @@ public:
     int roll();
     void setAlive(bool alive);
     void finish();
+    void disconnect() noexcept;
 
 private:
     struct Control;
     std::unique_ptr<Connection> connection_;
     Control* control_;
-    int child_ = -1;
+    pid_t child_ = -1;
 
     void send(int value, bool host);
     int receive(bool host);
