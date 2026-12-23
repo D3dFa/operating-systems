@@ -72,7 +72,18 @@ second=$(cat "$pid_file")
 [[ "$first" != "$second" ]]
 [[ -d "/proc/$second" ]]
 wait_for bash -c '[[ -z $(cat "/proc/$1/cmdline" 2>/dev/null | tr -d "\0") ]]' _ "$first"
-kill -TERM "$second"
+
+# Rebuilding the executable must not prevent replacing the running instance.
+bash "$(dirname "$exe")/build.sh"
+[[ ! "$exe" -ef "/proc/$second/exe" ]]
+touch other/after-rebuild.txt
+"$exe" histd.conf "$pid_file"
+third=$(cat "$pid_file")
+[[ "$third" != "$second" ]]
+[[ "$exe" -ef "/proc/$third/exe" ]]
+wait_for test ! -e "/proc/$second/exe"
+grep -Fxq 'after-rebuild.txt' log2/hist.log
+kill -TERM "$third"
 wait_for test ! -s "$pid_file"
 
 # A stale PID file must never send a signal to an unrelated process.
