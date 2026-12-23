@@ -1,0 +1,4 @@
+# Paths are relative to the directory containing this file.
+source=input
+destination=output
+interval=30
